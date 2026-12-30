@@ -117,6 +117,52 @@
     pairs.forEach(p => { if (!(p.hi in out) && !used.has(p.r.id)) { out[p.hi] = p.r; used.add(p.r.id); } });
     return out;
   }
-  const api = { minuteOf, rhythm, matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
+  // Nährwerte: per = Werte pro 100 g als { c, k, p, f } für Kohlenhydrate, kcal, Eiweiß, Fett. null heißt unbekannt, nie 0.
+  const NUTS = ["c", "k", "p", "f"];
+  const known = v => typeof v === "number" && isFinite(v);
+  const portion = (per, amt) => Object.fromEntries(NUTS.map(n => [n, known(per[n]) ? per[n] * amt / 100 : null]));
+  // Einträge ohne per kennen nur Kohlenhydrate (g).
+  const nutrients = x => x.per && x.amt > 0 ? { ...portion(x.per, x.amt), c: x.g } : { c: x.g, k: null, p: null, f: null };
+  function totals(list) {
+    const sum = { c: 0, k: 0, p: 0, f: 0 }, gaps = { c: 0, k: 0, p: 0, f: 0 };
+    list.forEach(x => { const v = nutrients(x); NUTS.forEach(n => { if (known(v[n])) sum[n] += v[n]; else gaps[n]++; }); });
+    return { sum, gaps, n: list.length };
+  }
+  // Übernimmt ein Produkt von Open Food Facts. Unmögliche Werte gelten als unbekannt.
+  function fromOFF(p) {
+    const n = p.nutriments || {}, r = v => Math.round(v * 100) / 100;
+    const val = (k, max) => { const v = n[k + "_100g"], x = v == null || v === "" ? NaN : +v; return x >= 0 && x <= max ? r(x) : null; };
+    let k = val("energy-kcal", 950);
+    if (k == null) { const kj = val("energy-kj", 3975); if (kj != null) k = r(kj / 4.184); }
+    const brand = String([].concat(p.brands || [])[0] || "").split(",")[0].replace(/^[a-z]{2}:/, "").replace(/-/g, " ").trim();
+    const name = String(p.product_name_de || p.product_name || "").trim(), big = brand.charAt(0).toUpperCase() + brand.slice(1);
+    return { code: String(p.code || ""), name: name && brand && !name.toLowerCase().includes(brand.toLowerCase()) ? name + " (" + big + ")" : name || big,
+      per: { c: val("carbohydrates", 100), k, p: val("proteins", 100), f: val("fat", 100) } };
+  }
+  // Grobe Prüfung: Passen die Kalorien zu KH, Eiweiß und Fett? Ballaststoffe und Alkohol erklären kleine Abweichungen.
+  function odd(per) {
+    if (!NUTS.every(n => known(per[n]))) return false;
+    return per.c + per.p + per.f > 102 || Math.abs(4 * per.c + 4 * per.p + 9 * per.f - per.k) > Math.max(50, per.k * 0.25);
+  }
+  const words = s => (String(s).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter(w => !["and", "or", "not"].includes(w)).slice(0, 4);
+  // Der Suchdienst findet Marke und Produktname nur getrennt. Deshalb darf jedes Wort auch die Marke sein.
+  function offQuery(w) {
+    if (w.length < 2) return w.join(" ");
+    const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+    return ["(" + w.join(" AND ") + ")"].concat(w.map((b, i) => "(" + w.filter((_, j) => j !== i).join(" AND ") + ` AND (brands:"xx:${b}" OR brands:"xx:${cap(b)}"))`)).join(" OR ");
+  }
+  // Beste Treffer zuerst: passende Wörter, dann vollständige Nährwerte. Doppelte fallen weg.
+  function rank(list, w) {
+    const seen = new Set(), score = x => w.filter(q => x.name.toLowerCase().includes(q)).length * 10 + NUTS.filter(n => known(x.per[n])).length;
+    return list.filter(x => { const k = x.name.toLowerCase() + JSON.stringify(x.per); if (!x.name || seen.has(k)) return false; seen.add(k); return true; })
+      .map((x, i) => ({ x, i, s: score(x) })).sort((a, b) => b.s - a.s || a.i - b.i).map(o => o.x);
+  }
+  function eanOk(s) {
+    if (!/^(\d{8}|\d{12}|\d{13})$/.test(s)) return false;
+    const sum = [...s].reverse().reduce((t, d, i) => t + d * (i % 2 ? 3 : 1), 0);
+    return sum % 10 === 0;
+  }
+  const sameCode = (a, b) => !!a && !!b && a.replace(/^0+/, "") === b.replace(/^0+/, "");
+  const api = { portion, nutrients, totals, fromOFF, odd, words, offQuery, rank, eanOk, sameCode, minuteOf, rhythm, matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
   if (typeof module !== "undefined") module.exports = api; else root.Plan = api;
 })(this);

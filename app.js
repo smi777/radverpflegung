@@ -41,7 +41,7 @@ function load(d) {
   s.draft.first = s.draft.first ?? 30; s.draft.every = s.draft.every ?? 20;
   return s;
 }
-let S, tab = "day", editId = null, recipe = 0, offset = 0, editHist = null, mealOpen = null, foodEdit = null, favList = false;
+let S, tab = "day", editId = null, recipe = 0, offset = 0, editHist = null, mealOpen = null, foodEdit = null, favList = false, add = null;
 try { S = load(JSON.parse(localStorage.getItem(KEY)) || {}); }
 catch (e) { S = load({}); }
 if (S.ride) tab = "ride";
@@ -81,10 +81,18 @@ function rideTarget(t) {
   return same ? target() : Plan.suggestTarget(t.dur, t.int);
 }
 const eaten = () => S.day.log[dateKey(offset)] || [];
-function addFood(meal, name, grams) {
-  const k = dateKey(offset);
-  (S.day.log[k] = S.day.log[k] || []).push({ id: "e" + Date.now() + Math.random().toString(36).slice(2, 6), meal, name, g: grams });
-  S.day.foods[name.toLowerCase()] = { name, g: grams };
+const newId = () => "e" + Date.now() + Math.random().toString(36).slice(2, 6);
+// Merkt sich ein Lebensmittel für die Schnellauswahl. Eine einfache Eingabe überschreibt keine gespeicherten Nährwerte.
+function putFood(f) {
+  const key = f.name.toLowerCase(), all = S.day.foods;
+  if (!f.per && all[key] && all[key].per) return;
+  if (f.code) Object.keys(all).forEach(k => { if (k !== key && Plan.sameCode(all[k].code, f.code)) delete all[k].code; });
+  all[key] = f;
+}
+function addFood(meal, f) {
+  const k = dateKey(offset), { code, ...entry } = f;
+  (S.day.log[k] = S.day.log[k] || []).push({ id: newId(), meal, ...entry });
+  putFood(f);
 }
 const uses = key => Object.values(S.day.log).flat().filter(x => x.name.toLowerCase() === key).length;
 // Schnellauswahl: häufig Gegessenes zuerst, jeweils mit der zuletzt eingetragenen Menge.
@@ -97,9 +105,82 @@ function readFood(n, c) {
   if (name && /^\d+([.,]\d+)?$/.test(v)) return { name, g: num(v) };
   alert("Trag ein, was du gegessen hast und wie viel Gramm Kohlenhydrate."); return null;
 }
+const NUT = [["c", "KH", " g"], ["k", "kcal", ""], ["p", "Eiweiß", " g"], ["f", "Fett", " g"]];
+const listing = v => v.filter(n => n[1] != null).map(n => (n[0] === "kcal" ? g(n[1]) + " kcal" : dec(n[1]) + " g " + n[0])).join(", ");
+const valuesText = v => { const miss = NUT.filter(n => v[n[0]] == null).map(n => n[1]); return [listing(NUT.map(n => [n[1], v[n[0]]])), miss.length ? "ohne " + miss.join(", ") : ""].filter(Boolean).join(", "); };
+function detail(x) {
+  if (!x.per) return "nur KH bekannt";
+  const v = Plan.nutrients(x), miss = NUT.filter(n => v[n[0]] == null).map(n => n[1]);
+  return [dec(x.amt) + " g", v.k == null ? "" : g(v.k) + " kcal", miss.length ? "ohne " + miss.join(", ") : ""].filter(Boolean).join(", ");
+}
 function foodRow(kind, id, x) {
-  if (!foodEdit || foodEdit.kind !== kind || foodEdit.id !== id) return `<div><span>${esc(x.name)}</span><b>${dec(x.g)} g</b><button data-a="foodedit" data-kind="${kind}" data-id="${esc(id)}">Ändern</button></div>`;
-  return `<div class="form flat"><label class="wide">Was<input id="qn" value="${esc(x.name)}" autocomplete="off"></label><label>g KH<input id="qg" inputmode="decimal" value="${dec(x.g)}"></label><button data-a="foodsave">Speichern</button><button class="stop" data-a="fooddel">Löschen</button><button data-a="foodcancel">Abbrechen</button></div>`;
+  if (!foodEdit || foodEdit.kind !== kind || foodEdit.id !== id) return `<div><span>${esc(x.name)}<small>${detail(x)}</small></span><b>${dec(x.g)} g</b><button data-a="foodedit" data-kind="${kind}" data-id="${esc(id)}">Ändern</button></div>`;
+  if (x.per || foodEdit.full) return prodForm(x.per ? x : { name: x.name, per: {} }, `<button data-a="foodsave">Speichern</button><button class="stop" data-a="fooddel">Löschen</button><button data-a="foodcancel">Abbrechen</button>`);
+  return `<div class="form flat"><label class="wide">Was<input id="qn" value="${esc(x.name)}" autocomplete="off"></label><label>g KH<input id="qg" inputmode="decimal" value="${dec(x.g)}"></label><button data-a="foodsave">Speichern</button><button class="stop" data-a="fooddel">Löschen</button><button data-a="foodcancel">Abbrechen</button><button class="link wide" data-a="foodfull">Menge und Nährwerte ergänzen</button></div>`;
+}
+const OFF = `<p class="src wide">Daten: <a href="https://world.openfoodfacts.org" target="_blank" rel="noopener">Open Food Facts</a>, Lizenz <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL</a>. Ehrenamtlich gepflegt, vergleiche mit der Packung.</p>`;
+// Formular für ein Lebensmittel mit Menge und Werten pro 100 g. Dient zum Eintragen und zum Ändern.
+function prodForm(x, buttons, note) {
+  const f = (id, label, v) => `<label>${label}<input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null ? "" : dec(v)}"></label>`;
+  return `<div class="form flat prod">${note ? `<p class="wide">${note}</p>` : ""}<label class="wide">Was<input id="zn" value="${esc(x.name || "")}" autocomplete="off"></label>
+  <label class="wide">Menge in g oder ml<input id="za" inputmode="decimal" autocomplete="off" value="${x.amt ? dec(x.amt) : ""}"></label><p class="wide calc" id="zres" aria-live="polite"></p>
+  <b class="wide">Werte pro 100 g oder 100 ml</b>${f("zc", "KH in g", x.per.c)}${f("zk", "kcal", x.per.k)}${f("zp", "Eiweiß in g", x.per.p)}${f("zf", "Fett in g", x.per.f)}
+  <p class="wide warn" id="zodd" hidden>Die Kalorien passen nicht zu den anderen Werten. Prüfe sie auf der Packung.</p>${buttons}${x.code ? OFF : ""}</div>`;
+}
+// Leeres Feld heißt unbekannt (null), ungültige Eingabe NaN.
+const cell = s => { const v = $(s).value.trim(); return v === "" ? null : /^\d+([.,]\d+)?$/.test(v) ? num(v) : NaN; };
+const readPer = () => ({ c: cell("#zc"), k: cell("#zk"), p: cell("#zp"), f: cell("#zf") });
+function prodCalc() {
+  if (!$("#zres")) return;
+  const per = readPer(), amt = cell("#za");
+  $("#zres").textContent = amt > 0 ? valuesText(Plan.portion(per, amt)) : "Trag die Menge ein.";
+  $("#zodd").hidden = !Plan.odd(per);
+}
+function readProd() {
+  const name = $("#zn").value.trim(), amt = cell("#za"), per = readPer();
+  const fail = t => { alert(t); return null; };
+  if (!name) return fail("Trag ein, was du gegessen hast.");
+  if (!(amt > 0)) return fail("Trag die Menge in Gramm ein.");
+  if (per.c == null) return fail("Trag die Kohlenhydrate pro 100 g ein. Sie stehen auf der Packung.");
+  if (Object.values(per).some(v => Number.isNaN(v)) || Math.max(per.c, per.p, per.f) > 100 || per.k > 950) return fail("Prüfe die Werte pro 100 g.");
+  return { name, g: Math.round(per.c * amt) / 100, amt, per };
+}
+const chipText = f => esc(f.name) + ", " + (f.per ? dec(f.amt) + " g" : dec(f.g) + " g KH");
+const ownHits = q => { const w = Plan.words(q); return foods().filter(f => w.every(x => f.name.toLowerCase().includes(x))).slice(0, w.length ? 10 : 5); };
+const ownList = q => { const l = ownHits(q); return l.length ? `<b>Schon benutzt</b>${l.map(f => `<button class="hit" data-a="again" data-id="${esc(f.key)}">${chipText(f)}</button>`).join("")}` : ""; };
+function addView(id) {
+  if (add && add.view === "prod") return prodForm(add.x, `<button data-a="addprod" data-id="${esc(id)}">Eintragen</button><button data-a="addclose">Abbrechen</button>`, add.note);
+  if (add && add.view === "wait") return `<p aria-live="polite">Ich schlage die Nummer ${esc(add.code)} nach.</p><button data-a="addclose">Abbrechen</button>`;
+  if (add) return `<div class="form flat"><label class="wide">Lebensmittel<input id="sq" type="search" enterkeyhint="search" value="${esc(add.q)}" placeholder="Magerquark" autocomplete="off"></label><button data-a="find">${add.busy ? "Sucht" : "Suchen"}</button><button data-a="addclose">Abbrechen</button></div>
+  <div id="own">${ownList(add.q)}</div>${add.msg ? `<p aria-live="polite">${esc(add.msg)}</p>` : ""}
+  ${add.hits.length ? `<b>Open Food Facts</b>${add.hits.map((h, i) => `<button class="hit" data-a="pick" data-id="${i}">${esc(h.name)}<small>${valuesText(h.per)}</small></button>`).join("")}` : ""}
+  <button class="link" data-a="byhand">Nicht dabei, Werte selbst eintragen</button>${OFF}`;
+  return `${favList ? foods().map(f => foodRow("fav", f.key, f)).join("") : `<div class="chips">${foods().slice(0, 8).map(f => `<button data-a="again" data-id="${esc(f.key)}">${chipText(f)}</button>`).join("")}</div>`}
+  ${foods().length ? `<button class="link" data-a="favlist">${favList ? "Fertig" : "Schnellauswahl bearbeiten"}</button>` : ""}
+  ${foodEdit ? "" : `<div class="two"><button data-a="scan">Barcode scannen</button><button data-a="search">Lebensmittel suchen</button></div>
+  <div class="form flat"><label class="wide">Was<input id="fn" placeholder="Haferflocken mit Banane" autocomplete="off"></label><label>g KH<input id="fg" inputmode="decimal"></label><button data-a="eat" data-id="${esc(id)}">Eintragen</button></div>`}`;
+}
+// Öffnet das Formular, sofern der Nutzer inzwischen nicht woanders ist.
+async function byCode(code) {
+  const own = foods().find(f => Plan.sameCode(f.code, code));
+  if (own) { add = { view: "prod", x: own }; return render(); }
+  const me = add = { view: "wait", code };
+  render();
+  let x = null, note = "Diese Nummer kennt Open Food Facts nicht. Trag die Werte von der Packung ein, dann merkt sich die App das Produkt.";
+  try {
+    x = await Food.lookup(code);
+    if (x) note = x.per.c == null ? "Die Kohlenhydrate fehlen bei Open Food Facts. Ergänze sie von der Packung." : "";
+  } catch (e) { note = esc(e.message) + " Trag die Werte von der Packung ein."; }
+  if (add !== me) return;
+  add = { view: "prod", x: x || { name: "", per: {}, code }, note };
+  render();
+}
+function nutrition() {
+  const t = Plan.totals(eaten()), gaps = NUT.filter(n => t.gaps[n[0]]);
+  if (!t.n) return "";
+  return `<section class="nut"><p>Nährwerte aus Mahlzeiten</p><div class="sum">${NUT.map(([n, label, unit]) => `<div><b>${t.gaps[n] === t.n ? "offen" : g(t.sum[n]) + unit}</b><span>${t.gaps[n] && t.gaps[n] < t.n ? "mind. " : ""}${label}</span></div>`).join("")}</div>
+  ${gaps.length ? `<p class="warn">Ohne Angabe: ${gaps.map(n => n[1] + " bei " + t.gaps[n[0]]).join(", ")} von ${t.n} ${t.n === 1 ? "Eintrag" : "Einträgen"}.</p>` : ""}
+  ${rideCarbs() > 0 ? `<p class="src">Ohne die Verpflegung auf der Fahrt.</p>` : ""}</section>`;
 }
 function rideCarbs() {
   const same = ms => { const d = new Date(ms), n = new Date(); n.setDate(n.getDate() + offset); return d.toDateString() === n.toDateString(); };
@@ -111,8 +192,7 @@ function mealLog(id) {
   return `<div class="ate">${list.map(x => foodRow("log", x.id, x)).join("")}
   ${list.length > 1 ? `<div><span>Zusammen</span><b>${g(sum)} g</b></div>` : ""}
   <button class="link" data-a="openmeal" data-id="${esc(id)}">${mealOpen === id ? "Schließen" : "Gegessenes eintragen"}</button>
-  ${mealOpen === id ? `${favList ? foods().map(f => foodRow("fav", f.key, f)).join("") : `<div class="chips">${foods().slice(0, 8).map(f => `<button data-a="again" data-id="${esc(f.key)}">${esc(f.name)}, ${dec(f.g)} g</button>`).join("")}</div>`}
-  ${foods().length ? `<button class="link" data-a="favlist">${favList ? "Fertig" : "Schnellauswahl bearbeiten"}</button>` : ""}<div class="form flat"><label class="wide">Was<input id="fn" placeholder="Haferflocken mit Banane" autocomplete="off"></label><label>g KH<input id="fg" inputmode="decimal"></label><button data-a="eat" data-id="${esc(id)}">Eintragen</button></div>` : ""}</div>`;
+  ${mealOpen === id ? addView(id) : ""}</div>`;
 }
 function dayResult() {
   if (!S.day.weight) return `<section><p>Trag unten dein Gewicht ein. Dann rechnet die App deinen Tag aus.</p></section>`;
@@ -121,7 +201,7 @@ function dayResult() {
   const ate = eaten().reduce((s, x) => s + x.g, 0), rode = rideCarbs();
   const orphans = [...new Set(eaten().map(x => x.meal))].filter(id => !S.day.meals.some(m => m.id === id));
   return `<section class="sum"><div><b>${p.total} g</b><span>KH am Tag</span></div><div><b>${p.eat} g</b><span>in Mahlzeiten</span></div><div><b>${p.ride} g</b><span>im Training</span></div></section>
-  ${offset <= 0 ? `<section><div class="row"><span>Gegessen<small>Mahlzeiten ${g(ate)} g, Fahrt ${g(rode)} g</small></span><b>${g(ate + rode)} von ${p.total} g</b></div><progress max="${p.total}" value="${Math.min(p.total, ate + rode)}"></progress></section>` : ""}
+  ${offset <= 0 ? `<section><div class="row"><span>Gegessen<small>Mahlzeiten ${g(ate)} g, Fahrt ${g(rode)} g</small></span><b>${g(ate + rode)} von ${p.total} g</b></div><progress max="${p.total}" value="${Math.min(p.total, ate + rode)}"></progress></section>${nutrition()}` : ""}
   <section><ol class="time">${p.meals.map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.name)}${m.why ? `<small>${m.why}</small>` : ""}${m.split ? "<small>Viel auf einmal, teil es auf zwei Portionen auf</small>" : ""}</span>${m.level < 0 ? "" : `<i class="lv l${m.level}">${LEVEL[m.level]}</i><b class="gr">${m.g} g</b>`}${mealLog(m.id)}</li>`).join("")}${orphans.length ? `<li><time></time><span>Weitere</span>${orphans.map(id => `<div class="ate">${eaten().filter(x => x.meal === id).map(x => foodRow("log", x.id, x)).join("")}</div>`).join("")}</li>` : ""}</ol></section>
   ${p.noPre ? `<section><p>Vor dem Training liegt keine Mahlzeit. Iss 1 bis 4 Stunden vorher etwas mit Kohlenhydraten.</p></section>` : ""}`;
 }
@@ -284,30 +364,61 @@ function loadGarmin(d) {
 function render() {
   $("main").innerHTML = { day: viewDay, plan: viewPlan, ride: viewRide, stock: viewStock, hist: viewHist }[tab]();
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.id === tab ? "page" : "false"));
-  tick(); gelCalc();
+  tick(); gelCalc(); prodCalc();
 }
 const toMin = z => { const p = z.split(":"); return p[0] * 60 + +p[1]; };
 function recount(h) { if (h !== S.ride) h.got = Plan.taken(h); }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const A = {
-  tab(id) { tab = id; editId = null; editHist = null; mealOpen = null; foodEdit = null; scrollTo(0, 0); },
-  offset(id) { offset = +id; mealOpen = null; foodEdit = null; },
-  openmeal(id) { mealOpen = mealOpen === id ? null : id; foodEdit = null; favList = false; },
-  eat(id) { const f = readFood("#fn", "#fg"); if (!f) return false; addFood(id, f.name, f.g); },
-  again(key) { const f = S.day.foods[key]; addFood(mealOpen, f.name, f.g); },
+  tab(id) { tab = id; editId = null; editHist = null; mealOpen = null; foodEdit = null; add = null; scrollTo(0, 0); },
+  offset(id) { offset = +id; mealOpen = null; foodEdit = null; add = null; },
+  openmeal(id) { mealOpen = mealOpen === id ? null : id; foodEdit = null; favList = false; add = null; },
+  eat(id) { const f = readFood("#fn", "#fg"); if (!f) return false; addFood(id, f); },
+  // Lebensmittel mit Nährwerten öffnen das Formular mit der letzten Menge, einfache Einträge gehen direkt ins Protokoll.
+  again(key) {
+    const f = S.day.foods[key];
+    if (f.per) add = { view: "prod", x: f }; else { addFood(mealOpen, { name: f.name, g: f.g }); add = null; }
+    foodEdit = null;
+  },
+  scan() { Food.scan(byCode); return false; },
+  search() { add = { view: "search", q: "", hits: [], msg: "" }; foodEdit = null; },
+  addclose() { add = null; },
+  byhand() { add = { view: "prod", x: { name: $("#sq").value.trim(), per: {} } }; },
+  pick(i) { const x = add.hits[i]; add = { view: "prod", x, note: x.per.c == null ? "Die Kohlenhydrate fehlen bei Open Food Facts. Ergänze sie von der Packung." : "" }; },
+  find() {
+    const q = $("#sq").value.trim();
+    if (add.busy || !q) return false;
+    const me = add = { view: "search", q, hits: [], msg: "Ich suche.", busy: true };
+    Food.search(q).then(h => { me.hits = h; me.msg = h.length ? "" : "Nichts gefunden. Versuch ein einzelnes Wort."; }, e => { me.msg = e.message; })
+      .then(() => { me.busy = false; if (add === me) { if ($("#sq")) me.q = $("#sq").value; render(); } });
+  },
+  addprod(id) {
+    const f = readProd();
+    if (!f) return false;
+    if (add.x.code) f.code = add.x.code;
+    addFood(id, f); add = null;
+  },
   favlist() { favList = !favList; foodEdit = null; },
-  foodedit(id, _, b) { foodEdit = { kind: b.dataset.kind, id }; },
+  foodedit(id, _, b) { foodEdit = { kind: b.dataset.kind, id }; add = null; },
+  foodfull() { foodEdit.full = true; },
   foodcancel() { foodEdit = null; },
   foodsave() {
-    const f = readFood("#qn", "#qg"), key = f && f.name.toLowerCase();
+    const f = $("#za") ? readProd() : readFood("#qn", "#qg");
     if (!f) return false;
-    if (foodEdit.kind === "fav") delete S.day.foods[foodEdit.id];
-    else {
-      const x = eaten().find(e => e.id === foodEdit.id), old = x.name.toLowerCase();
+    const key = f.name.toLowerCase(), all = S.day.foods;
+    if (foodEdit.kind === "fav") {
+      const old = all[foodEdit.id];
+      if (key !== foodEdit.id && all[key] && !confirm("Diesen Namen gibt es schon. Den anderen Eintrag ersetzen?")) return false;
+      delete all[foodEdit.id]; delete all[key];
+      putFood(old.code ? { ...f, code: old.code } : f);
+    } else {
+      const x = eaten().find(e => e.id === foodEdit.id), old = x.name.toLowerCase(), code = (all[old] || {}).code;
       Object.assign(x, f);
-      if (old !== key && !uses(old)) delete S.day.foods[old]; // Tippfehler nicht in der Schnellauswahl behalten
+      if (old !== key && !uses(old)) delete all[old]; // Tippfehler nicht in der Schnellauswahl behalten
+      const c = f.per ? code || (all[key] || {}).code : null;
+      putFood(c ? { ...f, code: c } : { ...f });
     }
-    S.day.foods[key] = f; foodEdit = null;
+    foodEdit = null;
   },
   fooddel() {
     if (foodEdit.kind === "fav") { if (!confirm("Aus der Schnellauswahl entfernen? Eingetragene Mahlzeiten bleiben erhalten.")) return false; delete S.day.foods[foodEdit.id]; }
@@ -443,7 +554,7 @@ document.addEventListener("click", e => {
   if (A[b.dataset.a](b.dataset.id, +b.dataset.d, b) === false) return;
   save(); render();
 });
-document.addEventListener("input", e => { if (/^g[mfwp]$/.test(e.target.id)) gelCalc(); if (e.target.id === "note") { current().note = e.target.value; save(); } });
+document.addEventListener("input", e => { if (/^z[ackpf]$/.test(e.target.id)) prodCalc(); if (e.target.id === "sq") $("#own").innerHTML = ownList(e.target.value); if (/^g[mfwp]$/.test(e.target.id)) gelCalc(); if (e.target.id === "note") { current().note = e.target.value; save(); } });
 document.addEventListener("change", async e => {
   if (e.target.dataset.f) dayInput(e.target);
   const u = e.target.dataset.p ? current().plan[e.target.dataset.p] : e.target.dataset.x ? current().extras[e.target.dataset.x] : null;
@@ -464,6 +575,7 @@ document.addEventListener("change", async e => {
     render();
   }
 });
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "sq") { e.target.blur(); $("[data-a=find]").click(); } });
 setInterval(tick, 1000);
 document.addEventListener("visibilitychange", tick);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
