@@ -15,8 +15,8 @@
   function fillCount(gap, carbs) {
     return carbs > 0 && gap > 0 ? Math.round(gap / carbs) : 0;
   }
-  // Verteilt alle Teilportionen nach Gramm gleichmäßig über die Fahrt.
-  function schedule(products, counts, durationMin) {
+  // Verteilt alle Teilportionen auf einen festen Takt: erste Portion nach "first" Minuten, dann alle "every".
+  function schedule(products, counts, durationMin, first = 30, every = 20) {
     const units = [];
     products.forEach((p, pi) => {
       const n = p.carbs > 0 ? counts[p.id] || 0 : 0, total = n * p.parts; // reines Wasser zählt nicht
@@ -29,15 +29,23 @@
       }
     });
     units.sort((a, b) => a.order - b.order || a.pi - b.pi);
-    const sum = units.reduce((s, u) => s + u.g, 0);
-    const first = Math.min(20, durationMin / 4);
-    const span = Math.max(0, durationMin - first - 15);
+    const sum = units.reduce((s, u) => s + u.g, 0), slots = [];
+    for (let t = Math.min(first, Math.floor(durationMin / 2)); !slots.length || t <= durationMin - 10; t += every) slots.push(t);
     let before = 0;
     return units.map(u => {
-      const t = Math.round(first + (before / sum) * span);
+      const at = Math.min(slots.length - 1, Math.floor(((before + u.g / 2) / sum) * slots.length));
       before += u.g;
-      return { name: u.name, part: u.part, g: u.g, drink: u.drink, t };
+      return { name: u.name, part: u.part, g: u.g, drink: u.drink, t: slots[at] };
     });
+  }
+  // Minute, in der eine Portion genommen wurde. Ältere Fahrten kennen nur den Zeitstempel.
+  function minuteOf(h, u) {
+    if (u.m != null) return u.m;
+    return u.at ? Math.max(0, Math.round((u.at - (h.startedAt || h.date)) / 60000)) : u.t ?? null;
+  }
+  function rhythm(h) {
+    const m = [...new Set([...h.plan.filter(u => u.status === "taken"), ...h.extras].map(u => minuteOf(h, u)).filter(x => x != null))].sort((a, b) => a - b);
+    return m.length ? { first: m[0], gap: m.length > 1 ? Math.round((m[m.length - 1] - m[0]) / (m.length - 1)) : null } : null;
   }
   function gelPer100(malto, fructose, gelWeight) {
     return gelWeight > 0 ? ((malto + fructose) / gelWeight) * 100 : 0;
@@ -109,6 +117,6 @@
     pairs.forEach(p => { if (!(p.hi in out) && !used.has(p.r.id)) { out[p.hi] = p.r; used.add(p.r.id); } });
     return out;
   }
-  const api = { matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
+  const api = { minuteOf, rhythm, matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
   if (typeof module !== "undefined") module.exports = api; else root.Plan = api;
 })(this);
