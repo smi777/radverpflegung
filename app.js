@@ -34,10 +34,14 @@ function load(d) {
   const s = Object.assign(fresh(), d);
   if (!s.bottles) { s.products = BOTTLES.map(b => ({ ...b })).concat(s.products); s.bottles = true; }
   s.day.log = s.day.log || {};
+  if (!s.day.foods) { // Schnellauswahl einmalig aus dem bisher Eingetragenen aufbauen
+    s.day.foods = {};
+    Object.keys(s.day.log).sort().forEach(k => s.day.log[k].forEach(x => { s.day.foods[x.name.toLowerCase()] = { name: x.name, g: x.g }; }));
+  }
   s.draft.first = s.draft.first ?? 30; s.draft.every = s.draft.every ?? 20;
   return s;
 }
-let S, tab = "day", editId = null, recipe = 0, offset = 0, editHist = null, mealOpen = null;
+let S, tab = "day", editId = null, recipe = 0, offset = 0, editHist = null, mealOpen = null, foodEdit = null, favList = false;
 try { S = load(JSON.parse(localStorage.getItem(KEY)) || {}); }
 catch (e) { S = load({}); }
 if (S.ride) tab = "ride";
@@ -80,15 +84,22 @@ const eaten = () => S.day.log[dateKey(offset)] || [];
 function addFood(meal, name, grams) {
   const k = dateKey(offset);
   (S.day.log[k] = S.day.log[k] || []).push({ id: "e" + Date.now() + Math.random().toString(36).slice(2, 6), meal, name, g: grams });
+  S.day.foods[name.toLowerCase()] = { name, g: grams };
 }
-// Häufig Gegessenes zum schnellen Antippen, jeweils mit der zuletzt eingetragenen Menge.
+const uses = key => Object.values(S.day.log).flat().filter(x => x.name.toLowerCase() === key).length;
+// Schnellauswahl: häufig Gegessenes zuerst, jeweils mit der zuletzt eingetragenen Menge.
 function foods() {
-  const all = new Map();
-  Object.keys(S.day.log).sort().forEach(k => S.day.log[k].forEach(x => {
-    const key = x.name.toLowerCase(), old = all.get(key);
-    all.set(key, { name: x.name, g: x.g, n: (old ? old.n : 0) + 1 });
-  }));
-  return [...all.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)).slice(0, 8);
+  return Object.keys(S.day.foods).map(key => ({ key, ...S.day.foods[key], n: uses(key) })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+}
+// Liest Name und Gramm aus zwei Feldern. Bei Fehlern kommt null zurück.
+function readFood(n, c) {
+  const name = $(n).value.trim(), v = $(c).value.trim();
+  if (name && /^\d+([.,]\d+)?$/.test(v)) return { name, g: num(v) };
+  alert("Trag ein, was du gegessen hast und wie viel Gramm Kohlenhydrate."); return null;
+}
+function foodRow(kind, id, x) {
+  if (!foodEdit || foodEdit.kind !== kind || foodEdit.id !== id) return `<div><span>${esc(x.name)}</span><b>${dec(x.g)} g</b><button data-a="foodedit" data-kind="${kind}" data-id="${esc(id)}">Ändern</button></div>`;
+  return `<div class="form flat"><label class="wide">Was<input id="qn" value="${esc(x.name)}" autocomplete="off"></label><label>g KH<input id="qg" inputmode="decimal" value="${dec(x.g)}"></label><button data-a="foodsave">Speichern</button><button class="stop" data-a="fooddel">Löschen</button><button data-a="foodcancel">Abbrechen</button></div>`;
 }
 function rideCarbs() {
   const same = ms => { const d = new Date(ms), n = new Date(); n.setDate(n.getDate() + offset); return d.toDateString() === n.toDateString(); };
@@ -97,10 +108,11 @@ function rideCarbs() {
 function mealLog(id) {
   const list = eaten().filter(x => x.meal === id), sum = list.reduce((s, x) => s + x.g, 0);
   if (offset > 0) return "";
-  return `<div class="ate">${list.map(x => `<div><span>${esc(x.name)}</span><b>${dec(x.g)} g</b><button data-a="uneat" data-id="${x.id}" aria-label="Entfernen">×</button></div>`).join("")}
+  return `<div class="ate">${list.map(x => foodRow("log", x.id, x)).join("")}
   ${list.length > 1 ? `<div><span>Zusammen</span><b>${g(sum)} g</b></div>` : ""}
   <button class="link" data-a="openmeal" data-id="${esc(id)}">${mealOpen === id ? "Schließen" : "Gegessenes eintragen"}</button>
-  ${mealOpen === id ? `<div class="chips">${foods().map((f, i) => `<button data-a="again" data-id="${i}">${esc(f.name)}, ${dec(f.g)} g</button>`).join("")}</div><div class="form flat"><label class="wide">Was<input id="fn" placeholder="Haferflocken mit Banane" autocomplete="off"></label><label>g KH<input id="fg" inputmode="decimal"></label><button data-a="eat" data-id="${esc(id)}">Eintragen</button></div>` : ""}</div>`;
+  ${mealOpen === id ? `${favList ? foods().map(f => foodRow("fav", f.key, f)).join("") : `<div class="chips">${foods().slice(0, 8).map(f => `<button data-a="again" data-id="${esc(f.key)}">${esc(f.name)}, ${dec(f.g)} g</button>`).join("")}</div>`}
+  ${foods().length ? `<button class="link" data-a="favlist">${favList ? "Fertig" : "Schnellauswahl bearbeiten"}</button>` : ""}<div class="form flat"><label class="wide">Was<input id="fn" placeholder="Haferflocken mit Banane" autocomplete="off"></label><label>g KH<input id="fg" inputmode="decimal"></label><button data-a="eat" data-id="${esc(id)}">Eintragen</button></div>` : ""}</div>`;
 }
 function dayResult() {
   if (!S.day.weight) return `<section><p>Trag unten dein Gewicht ein. Dann rechnet die App deinen Tag aus.</p></section>`;
@@ -110,7 +122,7 @@ function dayResult() {
   const orphans = [...new Set(eaten().map(x => x.meal))].filter(id => !S.day.meals.some(m => m.id === id));
   return `<section class="sum"><div><b>${p.total} g</b><span>KH am Tag</span></div><div><b>${p.eat} g</b><span>in Mahlzeiten</span></div><div><b>${p.ride} g</b><span>im Training</span></div></section>
   ${offset <= 0 ? `<section><div class="row"><span>Gegessen<small>Mahlzeiten ${g(ate)} g, Fahrt ${g(rode)} g</small></span><b>${g(ate + rode)} von ${p.total} g</b></div><progress max="${p.total}" value="${Math.min(p.total, ate + rode)}"></progress></section>` : ""}
-  <section><ol class="time">${p.meals.map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.name)}${m.why ? `<small>${m.why}</small>` : ""}${m.split ? "<small>Viel auf einmal, teil es auf zwei Portionen auf</small>" : ""}</span>${m.level < 0 ? "" : `<i class="lv l${m.level}">${LEVEL[m.level]}</i><b class="gr">${m.g} g</b>`}${mealLog(m.id)}</li>`).join("")}${orphans.length ? `<li><time></time><span>Weitere</span>${orphans.map(id => `<div class="ate">${eaten().filter(x => x.meal === id).map(x => `<div><span>${esc(x.name)}</span><b>${dec(x.g)} g</b><button data-a="uneat" data-id="${x.id}" aria-label="Entfernen">×</button></div>`).join("")}</div>`).join("")}</li>` : ""}</ol></section>
+  <section><ol class="time">${p.meals.map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.name)}${m.why ? `<small>${m.why}</small>` : ""}${m.split ? "<small>Viel auf einmal, teil es auf zwei Portionen auf</small>" : ""}</span>${m.level < 0 ? "" : `<i class="lv l${m.level}">${LEVEL[m.level]}</i><b class="gr">${m.g} g</b>`}${mealLog(m.id)}</li>`).join("")}${orphans.length ? `<li><time></time><span>Weitere</span>${orphans.map(id => `<div class="ate">${eaten().filter(x => x.meal === id).map(x => foodRow("log", x.id, x)).join("")}</div>`).join("")}</li>` : ""}</ol></section>
   ${p.noPre ? `<section><p>Vor dem Training liegt keine Mahlzeit. Iss 1 bis 4 Stunden vorher etwas mit Kohlenhydraten.</p></section>` : ""}`;
 }
 function viewDay() {
@@ -278,16 +290,30 @@ const toMin = z => { const p = z.split(":"); return p[0] * 60 + +p[1]; };
 function recount(h) { if (h !== S.ride) h.got = Plan.taken(h); }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const A = {
-  tab(id) { tab = id; editId = null; editHist = null; mealOpen = null; scrollTo(0, 0); },
-  offset(id) { offset = +id; mealOpen = null; },
-  openmeal(id) { mealOpen = mealOpen === id ? null : id; },
-  eat(id) {
-    const c = num($("#fg").value), name = $("#fn").value.trim();
-    if (!name || !/^\d+([.,]\d+)?$/.test($("#fg").value.trim())) { alert("Trag ein, was du gegessen hast und wie viel Gramm Kohlenhydrate."); return false; }
-    addFood(id, name, c);
+  tab(id) { tab = id; editId = null; editHist = null; mealOpen = null; foodEdit = null; scrollTo(0, 0); },
+  offset(id) { offset = +id; mealOpen = null; foodEdit = null; },
+  openmeal(id) { mealOpen = mealOpen === id ? null : id; foodEdit = null; favList = false; },
+  eat(id) { const f = readFood("#fn", "#fg"); if (!f) return false; addFood(id, f.name, f.g); },
+  again(key) { const f = S.day.foods[key]; addFood(mealOpen, f.name, f.g); },
+  favlist() { favList = !favList; foodEdit = null; },
+  foodedit(id, _, b) { foodEdit = { kind: b.dataset.kind, id }; },
+  foodcancel() { foodEdit = null; },
+  foodsave() {
+    const f = readFood("#qn", "#qg"), key = f && f.name.toLowerCase();
+    if (!f) return false;
+    if (foodEdit.kind === "fav") delete S.day.foods[foodEdit.id];
+    else {
+      const x = eaten().find(e => e.id === foodEdit.id), old = x.name.toLowerCase();
+      Object.assign(x, f);
+      if (old !== key && !uses(old)) delete S.day.foods[old]; // Tippfehler nicht in der Schnellauswahl behalten
+    }
+    S.day.foods[key] = f; foodEdit = null;
   },
-  again(i) { const f = foods()[i]; addFood(mealOpen, f.name, f.g); },
-  uneat(id) { const k = dateKey(offset); S.day.log[k] = eaten().filter(x => x.id !== id); },
+  fooddel() {
+    if (foodEdit.kind === "fav") { if (!confirm("Aus der Schnellauswahl entfernen? Eingetragene Mahlzeiten bleiben erhalten.")) return false; delete S.day.foods[foodEdit.id]; }
+    else { if (!confirm("Eintrag löschen?")) return false; S.day.log[dateKey(offset)] = eaten().filter(x => x.id !== foodEdit.id); }
+    foodEdit = null;
+  },
   tdur(_, d) { const t = training(offset); setTraining({ dur: clamp(t.dur + d * 15, 0, 720) }); },
   tint(id) { setTraining({ int: +id }); },
   snack(id) { const m = S.day.meals.find(x => x.id === id); m.snack = !m.snack; },
@@ -414,7 +440,7 @@ const A = {
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-a]");
   if (!b) return;
-  if (A[b.dataset.a](b.dataset.id, +b.dataset.d) === false) return;
+  if (A[b.dataset.a](b.dataset.id, +b.dataset.d, b) === false) return;
   save(); render();
 });
 document.addEventListener("input", e => { if (/^g[mfwp]$/.test(e.target.id)) gelCalc(); if (e.target.id === "note") { current().note = e.target.value; save(); } });
