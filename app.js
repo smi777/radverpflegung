@@ -1,0 +1,345 @@
+"use strict";
+const KEY = "radverpflegung-v1";
+// Eigene Gel-Chargen: Maltodextrin, Fructose, Gelgewicht
+const RECIPES = [
+  { n: "30.07.2026, 2:1", m: 233, f: 117, w: 576 },
+  { n: "10.06.2026, 2:1", m: 234, f: 118, w: 616 },
+  { n: "21.05.2026, 2:1", m: 233, f: 117, w: 616 },
+  { n: "28.04.2026, 2:1", m: 233, f: 117, w: 620 },
+  { n: "21.04.2026, 2:1", m: 200, f: 100, w: 532 },
+  { n: "17.02.2026, 2:1", m: 200, f: 100, w: 475 }
+];
+const INT = ["Locker", "Mittel", "Hart"];
+const FEEL = ["Gut", "Geht so", "Schlecht"];
+const BOTTLES = [
+  { id: "fl-500", name: "Flasche 500 ml", carbs: 0, parts: 4, ml: 500 },
+  { id: "fl-750", name: "Flasche 750 ml", carbs: 0, parts: 6, ml: 750 }
+];
+const fresh = () => ({
+  products: [
+    { id: "gel-gross", name: "Große Gel-Flask", carbs: 69.9, parts: 3 },
+    { id: "gel-klein", name: "Kleine Gel-Flask", carbs: 52.3, parts: 2 }
+  ],
+  draft: { dur: 180, intensity: 0, target: null, counts: {} },
+  ride: null, history: [], garmin: [], garminAt: null,
+  day: { weight: null, trainings: {}, meals: [
+    { id: "m1", name: "Frühstück", time: "07:00", snack: false },
+    { id: "m2", name: "Mittagessen", time: "12:30", snack: false },
+    { id: "m3", name: "Snack", time: "15:30", snack: true },
+    { id: "m4", name: "Abendessen", time: "19:00", snack: false }
+  ] }
+});
+// Ergänzt die Flaschen einmalig auch in älteren Daten und Sicherungen.
+function load(d) {
+  const s = Object.assign(fresh(), d);
+  if (!s.bottles) { s.products = BOTTLES.map(b => ({ ...b })).concat(s.products); s.bottles = true; }
+  return s;
+}
+let S, tab = "day", editId = null, recipe = 0, offset = 0;
+try { S = load(JSON.parse(localStorage.getItem(KEY)) || {}); }
+catch (e) { S = load({}); }
+if (S.ride) tab = "ride";
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const num = s => { const n = parseFloat(String(s).replace(",", ".")); return isFinite(n) ? n : 0; };
+const g = n => Math.round(n);
+const dec = n => (Math.round(n * 10) / 10).toString().replace(".", ",");
+const hm = min => Math.floor(min / 60) + ":" + String(Math.floor(min % 60)).padStart(2, "0");
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { alert("Speichern fehlgeschlagen. Sichere deine Daten unter Verlauf."); }
+}
+const target = () => S.draft.target ?? Plan.suggestTarget(S.draft.dur, S.draft.intensity);
+const info = p => !p.ml ? dec(p.carbs) + " g KH" : p.carbs > 0 ? dec(p.carbs) + " g KH, " + dec(p.carbs / p.ml * 100) + " g pro 100 ml" : "nur Wasser";
+const stepper = (act, id, val) => `<div class="step"><button data-a="${act}" data-id="${esc(id)}" data-d="-1" aria-label="weniger">−</button><b>${val}</b><button data-a="${act}" data-id="${esc(id)}" data-d="1" aria-label="mehr">+</button></div>`;
+
+const CHOICES = [
+  { name: "Frühstück", time: "07:00", snack: false },
+  { name: "Vormittagssnack", time: "10:00", snack: true },
+  { name: "Mittagessen", time: "12:30", snack: false },
+  { name: "Nachmittagssnack", time: "15:30", snack: true },
+  { name: "Abendessen", time: "19:00", snack: false },
+  { name: "Spätsnack", time: "21:00", snack: true },
+  { name: "Eigene Mahlzeit", time: "12:00", snack: false }
+];
+const LEVEL = ["Niedrig", "Mittel", "Hoch"];
+function dateKey(add) {
+  const d = new Date(); d.setDate(d.getDate() + add);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+const training = add => S.day.trainings[dateKey(add)] || { dur: 0, int: 0, start: "10:00" };
+// Stimmt die geplante Fahrt mit dem Training von heute überein, gilt ihr Ziel pro Stunde.
+function rideTarget(t) {
+  const same = offset === 0 && S.draft.dur === t.dur && S.draft.intensity === t.int;
+  return same ? target() : Plan.suggestTarget(t.dur, t.int);
+}
+function dayResult() {
+  if (!S.day.weight) return `<section><p>Trag unten dein Gewicht ein. Dann rechnet die App deinen Tag aus.</p></section>`;
+  if (!S.day.meals.length) return `<section><p>Leg unten mindestens eine Mahlzeit an.</p></section>`;
+  const t = training(offset), n = training(offset + 1), p = Plan.dayPlan(S.day.weight, S.day.meals, t, n, rideTarget(t));
+  return `<section class="sum"><div><b>${p.total} g</b><span>KH am Tag</span></div><div><b>${p.eat} g</b><span>in Mahlzeiten</span></div><div><b>${p.ride} g</b><span>im Training</span></div></section>
+  <section><ol class="time">${p.meals.map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.name)}${m.why ? `<small>${m.why}</small>` : ""}${m.split ? "<small>Viel auf einmal, teil es auf zwei Portionen auf</small>" : ""}</span>${m.level < 0 ? "" : `<i class="lv l${m.level}">${LEVEL[m.level]}</i><b class="gr">${m.g} g</b>`}</li>`).join("")}</ol></section>
+  ${p.noPre ? `<section><p>Vor dem Training liegt keine Mahlzeit. Iss 1 bis 4 Stunden vorher etwas mit Kohlenhydraten.</p></section>` : ""}`;
+}
+function viewDay() {
+  const t = training(offset);
+  return `<h1>Tagesplan</h1><div class="seg">${["Heute", "Morgen"].map((n, i) => `<button data-a="offset" data-id="${i}" aria-pressed="${i === offset}">${n}</button>`).join("")}</div>
+  <section><div class="row"><span>Training</span>${stepper("tdur", "", t.dur ? hm(t.dur) + " h" : "Keins")}</div>
+  ${t.dur ? `<div class="seg">${INT.map((n, i) => `<button data-a="tint" data-id="${i}" aria-pressed="${i === t.int}">${n}</button>`).join("")}</div>
+  <div class="row"><span>Start</span><input class="short" type="time" data-f="start" value="${esc(t.start)}" aria-label="Startzeit"></div>` : ""}</section>
+  <div id="dayres">${dayResult()}</div>
+  ${t.dur >= 60 ? `<button class="main" data-a="toride">Verpflegung für die Fahrt planen</button>` : ""}
+  <h2>Gewicht und Essenszeiten</h2><section><div class="row"><span>Gewicht in kg</span><input class="short" inputmode="decimal" data-f="weight" value="${S.day.weight ? dec(S.day.weight) : ""}" aria-label="Gewicht in kg"></div>
+  ${S.day.meals.map(m => `<div class="meal"><input data-f="name" data-id="${esc(m.id)}" value="${esc(m.name)}" aria-label="Name"><input class="short" type="time" data-f="time" data-id="${esc(m.id)}" value="${esc(m.time)}" aria-label="Uhrzeit">
+  <button data-a="snack" data-id="${esc(m.id)}">${m.snack ? "Klein" : "Groß"}</button><button data-a="delmeal" data-id="${esc(m.id)}" aria-label="Entfernen">×</button></div>`).join("")}
+  <label class="add">Mahlzeit hinzufügen<select id="addmeal"><option value="">Bitte wählen</option>${CHOICES.map((c, i) => `<option value="${i}">${c.name}, ${c.time} Uhr</option>`).join("")}</select></label></section>`;
+}
+function setTraining(change) {
+  const all = S.day.trainings, old = dateKey(-7);
+  all[dateKey(offset)] = Object.assign({}, training(offset), change);
+  Object.keys(all).forEach(k => { if (k < old) delete all[k]; });
+}
+// Speichert Eingaben, ohne das Feld neu zu zeichnen. Sonst schließt sich am iPhone die Uhrzeitauswahl.
+function dayInput(el) {
+  const f = el.dataset.f, m = S.day.meals.find(x => x.id === el.dataset.id);
+  if (f === "weight") { const w = num(el.value); S.day.weight = w >= 30 && w <= 250 ? w : null; }
+  if (f === "start" && el.value) setTraining({ start: el.value });
+  if (f === "time" && el.value) m.time = el.value;
+  if (f === "name" && el.value.trim()) m.name = el.value.trim();
+  save(); $("#dayres").innerHTML = dayResult();
+}
+
+function viewPlan() {
+  const d = S.draft, t = target(), sug = Plan.suggestTarget(d.dur, d.intensity);
+  const need = Plan.needed(d.dur, t), have = Plan.packed(S.products, d.counts), gap = need - have;
+  const list = Plan.schedule(S.products, d.counts, d.dur);
+  return `<h1>Fahrt planen</h1>
+  <section><div class="row"><span>Dauer</span>${stepper("dur", "", hm(d.dur) + " h")}</div>
+  <div class="seg">${INT.map((n, i) => `<button data-a="int" data-id="${i}" aria-pressed="${i === d.intensity}">${n}</button>`).join("")}</div>
+  <div class="row"><span>Ziel pro Stunde</span>${stepper("target", "", t + " g")}</div>
+  ${t !== sug ? `<button class="link" data-a="sug">Vorschlag ${sug} g übernehmen</button>` : ""}
+  </section>
+  <section class="sum"><div><b>${g(need)} g</b><span>Bedarf</span></div><div><b>${g(have)} g</b><span>eingepackt</span></div>
+  <div><b>${Math.abs(g(need) - g(have))} g</b><span>${g(need) > g(have) ? "fehlen" : "Reserve"}</span></div></section>
+  <h2>Einpacken</h2><section>
+  ${S.products.map(p => `<div class="row"><span>${esc(p.name)}<small>${info(p)}</small></span>${stepper("count", p.id, d.counts[p.id] || 0)}</div>
+  ${p.ml && d.counts[p.id] ? `<div class="row sub"><span>KH pro Flasche</span>${stepper("mix", p.id, dec(p.carbs) + " g")}</div>` : ""}
+  ${!p.ml && Plan.fillCount(gap, p.carbs) > 0 ? `<button class="link" data-a="fill" data-id="${esc(p.id)}">Lücke damit füllen: ${Plan.fillCount(gap, p.carbs)} dazu</button>` : ""}`).join("") || "<p>Lege zuerst unter Vorrat ein Produkt an.</p>"}
+  </section>
+  ${list.length ? `<h2>Zeitplan</h2><section><ol class="time">${list.map(u => `<li><time>${hm(u.t)}</time><span>${esc(u.name)}<small>${u.part}</small></span><b>${g(u.g)} g</b></li>`).join("")}</ol></section>` : ""}
+  ${S.ride ? `<button class="main" data-a="goride">Zur laufenden Fahrt</button>` : `<button class="main" data-a="start">Fahrt starten</button>`}`;
+}
+function viewRide() {
+  const r = S.ride;
+  if (!r) return `<h1>Fahrt</h1><section><p>Keine Fahrt aktiv. Plane zuerst und tippe dann auf Fahrt starten.</p></section>`;
+  if (r.endedAt) {
+    const min = Plan.elapsedMin(r), got = Plan.taken(r);
+    return `<h1>Fahrt beendet</h1><section class="sum"><div><b>${hm(min)}</b><span>Stunden</span></div><div><b>${g(got)} g</b><span>aufgenommen</span></div><div><b>${min >= 1 ? g(got / min * 60) : 0} g</b><span>pro Stunde</span></div></section>
+    <h2>Wie war der Magen?</h2><div class="seg">${FEEL.map((n, i) => `<button data-a="feel" data-id="${i}" aria-pressed="${r.feel === i}">${n}</button>`).join("")}</div>
+    <label>Notiz<textarea id="note" rows="3">${esc(r.note || "")}</textarea></label>
+    <button class="main" data-a="store">Speichern</button><button class="link" data-a="resume">Doch weiterfahren</button>`;
+  }
+  const next = r.plan.find(u => !u.status);
+  const last = r.plan.some(u => u.status) || r.extras.length;
+  return `<div class="clock"><time id="clock"></time><button data-a="pause">${r.pausedAt ? "Weiter" : "Pause"}</button></div>
+  <section class="next" id="next">${next ? `<span id="due"></span><h1>${esc(next.name)}</h1><p>${next.part}, ${g(next.g)} g</p>
+  <button class="main" data-a="take">${next.drink ? "Getrunken" : "Gegessen"}</button><button class="link" data-a="skip">Auslassen</button>` : `<h1>Plan erledigt</h1><p>Weitere Portionen trägst du unten ein.</p>`}</section>
+  <section class="sum"><div><b>${g(Plan.taken(r))} g</b><span>aufgenommen</span></div><div><b id="soll"></b><span>Soll bis jetzt</span></div><div><b>${r.target} g</b><span>Ziel pro Stunde</span></div></section>
+  ${last ? `<button class="link" data-a="undo">Letzte Eingabe zurücknehmen</button>` : ""}
+  <h2>Etwas anderes genommen</h2><section class="form"><label>Was<input id="xn" placeholder="Banane" autocomplete="off"></label><label>g KH<input id="xg" inputmode="decimal"></label><button data-a="extra">Eintragen</button></section>
+  <h2>Noch offen</h2><section><ol class="time">${r.plan.filter(u => !u.status).slice(1).map(u => `<li><time>${hm(u.t)}</time><span>${esc(u.name)}<small>${u.part}</small></span><b>${g(u.g)} g</b></li>`).join("") || "<li>Nichts mehr</li>"}</ol></section>
+  <button class="stop" data-a="end">Fahrt beenden</button>`;
+}
+function tick() {
+  const r = S.ride;
+  if (tab !== "ride" || !r || r.endedAt || !$("#clock")) return;
+  const min = Plan.elapsedMin(r, Date.now()), next = r.plan.find(u => !u.status);
+  $("#clock").textContent = hm(min);
+  $("#soll").textContent = g(r.plan.filter(u => u.t <= min).reduce((s, u) => s + u.g, 0)) + " g";
+  if (next) {
+    const left = Math.ceil(next.t - min);
+    $("#due").textContent = left > 0 ? "In " + left + " min" : left > -1 ? "Jetzt" : "Seit " + -left + " min fällig";
+    $("#next").classList.toggle("now", left <= 0);
+  }
+}
+function viewStock() {
+  const p = S.products.find(x => x.id === editId), r = RECIPES[recipe];
+  return `<h1>Vorrat</h1><section>${S.products.map(x => `<div class="row"><span>${esc(x.name)}<small>${info(x)}, ${x.parts === 1 ? "am Stück" : "in " + x.parts + " Teilen"}</small></span><button data-a="edit" data-id="${esc(x.id)}">Ändern</button></div>`).join("") || "<p>Noch nichts angelegt.</p>"}</section>
+  <h2>${p ? "Produkt ändern" : "Produkt anlegen"}</h2><section class="form">
+  <label class="wide">Name<input id="pn" value="${p ? esc(p.name) : ""}" placeholder="Riegel" autocomplete="off"></label>
+  <label>g KH pro Portion<input id="pc" inputmode="decimal" value="${p ? dec(p.carbs) : ""}"></label>
+  <label>Teile pro Portion<input id="pp" inputmode="numeric" value="${p ? p.parts : 1}"></label>
+  <button data-a="saveprod">Speichern</button>${p ? `<button data-a="delprod">Entfernen</button><button data-a="noedit">Abbrechen</button>` : ""}</section>
+  <h2>Gel-Charge umrechnen</h2><section class="form"><label class="wide">Rezept<select id="rec">${RECIPES.map((x, i) => `<option value="${i}" ${i === recipe ? "selected" : ""}>${x.n}</option>`).join("")}</select></label>
+  <label>Maltodextrin g<input id="gm" inputmode="decimal" value="${r.m}"></label><label>Fructose g<input id="gf" inputmode="decimal" value="${r.f}"></label>
+  <label>Gel gesamt g<input id="gw" inputmode="decimal" value="${r.w}"></label><label>Gel pro Flask g<input id="gp" inputmode="decimal" value="115"></label>
+  <p class="wide" id="gres"></p><button data-a="savegel">Als Produkt anlegen</button></section>`;
+}
+function gelCalc() {
+  if (!$("#gres")) return 0;
+  const per = Plan.gelPer100(num($("#gm").value), num($("#gf").value), num($("#gw").value));
+  const c = per * num($("#gp").value) / 100;
+  $("#gres").textContent = dec(per) + " g KH pro 100 g Gel, " + dec(c) + " g KH pro Flask";
+  return Math.round(c * 10) / 10;
+}
+function compare(h, r) {
+  const min = r ? r.min : h.min, plan = (h.plan || []).reduce((s, u) => s + u.g, 0);
+  const rate = min >= 1 ? g(h.got / min * 60) : 0;
+  const row = (n, a, b) => `<tr><th scope="row">${n}</th><td>${a}</td><td>${b}</td></tr>`;
+  const info = r ? [r.watt ? "Schnitt " + g(r.watt) + " W" : "", r.np ? "NP " + g(r.np) + " W" : "", r.kcal ? g(r.kcal) + " kcal" : ""].filter(Boolean).join(", ") : "";
+  return `<table><tr><td></td><th scope="col">Plan</th><th scope="col">Ist</th></tr>
+  ${row("Dauer", h.dur ? hm(h.dur) + " h" : "offen", hm(min) + " h")}${row("KH", plan ? g(plan) + " g" : "offen", g(h.got) + " g")}${row("KH pro Stunde", h.target ? h.target + " g" : "offen", rate + " g")}</table>
+  ${plan ? `<p>Du hast ${g(h.got / plan * 100)} % der geplanten Menge genommen.</p>` : ""}
+  <p class="src">${r ? "Garmin: " + esc(r.name) + (info ? ", " + info : "") : "Keine passende Garmin-Fahrt geladen. Die Dauer stammt aus der App."}</p>`;
+}
+function viewHist() {
+  const m = Plan.matchRides(S.history, S.garmin), used = new Set(Object.values(m).map(r => r.id));
+  const open = S.garmin.filter(r => !used.has(r.id)).sort((a, b) => b.start - a.start).slice(0, 10);
+  const day = t => new Date(t).toLocaleDateString("de-DE");
+  return `<h1>Verlauf</h1>${S.history.map((h, i) => `<section><div class="row"><h2>${day(h.date)}</h2><button data-a="delhist" data-id="${i}">Löschen</button></div>${compare(h, m[i])}
+  ${h.feel != null ? `<p>Magen: ${FEEL[h.feel]}</p>` : ""}${h.note ? `<p>${esc(h.note)}</p>` : ""}</section>`).join("") || "<section><p>Noch keine Fahrt gespeichert.</p></section>"}
+  <h2>Garmin</h2><section><p>${S.garmin.length ? S.garmin.length + " Fahrten geladen, Stand " + new Date(S.garminAt).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "Noch keine Fahrten geladen."}</p><label class="file">Garmin-Fahrten laden<input type="file" id="gar" accept=".json,application/json"></label></section>
+  ${open.length ? `<h2>Garmin-Fahrten ohne Verzehr</h2><section>${open.map(r => `<div class="late"><span>${day(r.start)}<small>${esc(r.name)}, ${hm(r.min)} h</small></span><input class="short" inputmode="decimal" id="late-${esc(r.id)}" placeholder="g KH" aria-label="g KH"><button data-a="late" data-id="${esc(r.id)}">Nachtragen</button></div>`).join("")}</section>` : ""}
+  <h2>Datensicherung</h2><section><p>Deine Daten liegen nur auf diesem Gerät.</p><button data-a="export">Sicherung speichern</button> <label class="file">Sicherung laden<input type="file" id="imp" accept=".json,application/json"></label></section>`;
+}
+function loadGarmin(d) {
+  if (!d || d.quelle !== "garmin" || !Array.isArray(d.fahrten)) throw 0;
+  const val = x => (isFinite(x) && x > 0 ? +x : null), all = new Map(S.garmin.map(r => [r.id, r]));
+  d.fahrten.forEach(f => {
+    const start = val(f.start), min = val(f.min);
+    if (f.id && start && min) all.set(String(f.id), { id: String(f.id), name: String(f.name || "Radfahrt"), start, min, total: val(f.gesamtMin) || min, watt: val(f.watt), np: val(f.np), kcal: val(f.kcal) });
+  });
+  S.garmin = [...all.values()]; S.garminAt = Date.now();
+}
+function render() {
+  $("main").innerHTML = { day: viewDay, plan: viewPlan, ride: viewRide, stock: viewStock, hist: viewHist }[tab]();
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.id === tab ? "page" : "false"));
+  tick(); gelCalc();
+}
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const A = {
+  tab(id) { tab = id; editId = null; scrollTo(0, 0); },
+  offset(id) { offset = +id; },
+  tdur(_, d) { const t = training(offset); setTraining({ dur: clamp(t.dur + d * 15, 0, 720) }); },
+  tint(id) { setTraining({ int: +id }); },
+  snack(id) { const m = S.day.meals.find(x => x.id === id); m.snack = !m.snack; },
+  delmeal(id) { S.day.meals = S.day.meals.filter(x => x.id !== id); },
+  addmeal(i) {
+    const c = CHOICES[i], list = S.day.meals, at = list.findIndex(m => m.time > c.time);
+    const meal = { id: "m" + Date.now() + Math.random().toString(36).slice(2, 6), name: c.name, time: c.time, snack: c.snack };
+    list.splice(at < 0 ? list.length : at, 0, meal);
+  },
+  toride() {
+    const t = training(offset);
+    if (S.draft.dur !== t.dur || S.draft.intensity !== t.int) Object.assign(S.draft, { dur: t.dur, intensity: t.int, target: null });
+    A.tab("plan");
+  },
+  dur(_, d) { S.draft.dur = clamp(S.draft.dur + d * 15, 30, 720); },
+  int(id) { S.draft.intensity = +id; },
+  target(_, d) { S.draft.target = clamp(target() + d * 5, 0, 150); },
+  sug() { S.draft.target = null; },
+  count(id, d) { S.draft.counts[id] = clamp((S.draft.counts[id] || 0) + d, 0, 30); },
+  mix(id, d) { const p = S.products.find(x => x.id === id); p.carbs = clamp(p.carbs + d * 5, 0, 200); },
+  fill(id) {
+    const p = S.products.find(x => x.id === id);
+    const gap = Plan.needed(S.draft.dur, target()) - Plan.packed(S.products, S.draft.counts);
+    S.draft.counts[id] = (S.draft.counts[id] || 0) + Plan.fillCount(gap, p.carbs);
+  },
+  goride() { A.tab("ride"); },
+  start() {
+    S.ride = { startedAt: Date.now(), pausedMs: 0, pausedAt: null, endedAt: null, target: target(), dur: S.draft.dur,
+      plan: Plan.schedule(S.products, S.draft.counts, S.draft.dur), extras: [] };
+    A.tab("ride");
+  },
+  pause() {
+    const r = S.ride;
+    if (r.pausedAt) { r.pausedMs += Date.now() - r.pausedAt; r.pausedAt = null; } else r.pausedAt = Date.now();
+  },
+  mark(status) { const u = S.ride.plan.find(x => !x.status); if (u) { u.status = status; u.at = Date.now(); } },
+  take() { A.mark("taken"); }, skip() { A.mark("skipped"); },
+  extra() {
+    const c = num($("#xg").value);
+    if (c <= 0) { alert("Trag die Gramm Kohlenhydrate ein."); return false; }
+    S.ride.extras.push({ name: $("#xn").value.trim() || "Sonstiges", g: c, at: Date.now() });
+  },
+  undo() {
+    const r = S.ride, u = r.plan.filter(x => x.status).pop(), x = r.extras[r.extras.length - 1];
+    if (x && (!u || x.at >= u.at)) r.extras.pop(); else if (u) { delete u.status; delete u.at; }
+  },
+  end() { if (!confirm("Fahrt beenden?")) return false; S.ride.endedAt = S.ride.pausedAt || Date.now(); scrollTo(0, 0); },
+  resume() { const r = S.ride; r.pausedMs += Date.now() - r.endedAt; r.endedAt = r.pausedAt = null; },
+  feel(id) { S.ride.note = $("#note").value; S.ride.feel = +id; },
+  store() {
+    const r = S.ride;
+    S.history.unshift({ date: r.startedAt, end: r.endedAt, dur: r.dur || null, min: Plan.elapsedMin(r), got: Plan.taken(r), target: r.target,
+      feel: r.feel ?? null, note: $("#note").value.trim(), plan: r.plan, extras: r.extras });
+    S.ride = null; S.draft.counts = {}; A.tab("hist");
+  },
+  delhist(i) {
+    if (!confirm("Eintrag vom " + new Date(S.history[i].date).toLocaleDateString("de-DE") + " löschen? Das lässt sich nicht rückgängig machen.")) return false;
+    S.history.splice(i, 1);
+  },
+  late(id) {
+    const r = S.garmin.find(x => x.id === id), v = document.getElementById("late-" + id).value.trim(), got = num(v);
+    if (!/^\d+([.,]\d+)?$/.test(v)) { alert("Trag die Gramm Kohlenhydrate ein. 0 geht auch."); return false; }
+    S.history.push({ date: r.start, min: r.min, got, target: null, feel: null, note: "", plan: [], extras: [], garminId: id });
+    S.history.sort((a, b) => b.date - a.date);
+  },
+  edit(id) { editId = id; },
+  noedit() { editId = null; },
+  saveprod() {
+    const name = $("#pn").value.trim(), carbs = num($("#pc").value), parts = clamp(Math.round(num($("#pp").value)), 1, 10);
+    const old = S.products.find(x => x.id === editId);
+    if (!name || carbs < 0 || (!carbs && !(old && old.ml))) { alert("Name und Kohlenhydrate fehlen."); return false; }
+    const p = S.products.find(x => x.id === editId);
+    if (p) Object.assign(p, { name, carbs, parts }); else S.products.push({ id: "p" + Date.now() + Math.random().toString(36).slice(2, 6), name, carbs, parts });
+    editId = null;
+  },
+  delprod() {
+    if (!confirm("Produkt entfernen?")) return false;
+    S.products = S.products.filter(x => x.id !== editId); delete S.draft.counts[editId]; editId = null;
+  },
+  savegel() {
+    const carbs = gelCalc(), w = num($("#gp").value);
+    if (carbs <= 0) { alert("Prüfe die Mengen."); return false; }
+    S.products.push({ id: "p" + Date.now() + Math.random().toString(36).slice(2, 6), name: "Gel " + RECIPES[recipe].n.slice(0, 6) + " " + dec(w) + " g", carbs, parts: 3 });
+    scrollTo(0, 0);
+  },
+  export() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 1)], { type: "application/json" }));
+    a.download = "radverpflegung-" + new Date().toISOString().slice(0, 10) + ".json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return false;
+  }
+};
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-a]");
+  if (!b) return;
+  if (A[b.dataset.a](b.dataset.id, +b.dataset.d) === false) return;
+  save(); render();
+});
+document.addEventListener("input", e => { if (/^g[mfwp]$/.test(e.target.id)) gelCalc(); if (e.target.id === "note") { S.ride.note = e.target.value; save(); } });
+document.addEventListener("change", async e => {
+  if (e.target.dataset.f) dayInput(e.target);
+  if (e.target.id === "addmeal" && e.target.value !== "") { A.addmeal(+e.target.value); save(); render(); }
+  if (e.target.id === "rec") { recipe = +e.target.value; const r = RECIPES[recipe]; $("#gm").value = r.m; $("#gf").value = r.f; $("#gw").value = r.w; gelCalc(); }
+  if (e.target.id === "gar" && e.target.files[0]) {
+    try { loadGarmin(JSON.parse(await e.target.files[0].text())); save(); }
+    catch (x) { alert("Diese Datei enthält keine Garmin-Fahrten."); }
+    render();
+  }
+  if (e.target.id === "imp" && e.target.files[0]) {
+    try {
+      const d = JSON.parse(await e.target.files[0].text());
+      if (!Array.isArray(d.products) || !Array.isArray(d.history) || !d.draft) throw 0;
+      if (confirm("Die Sicherung ersetzt alle Daten auf diesem Gerät. Fortfahren?")) { S = load(d); save(); }
+    } catch (x) { alert("Diese Datei ist keine gültige Sicherung."); }
+    render();
+  }
+});
+setInterval(tick, 1000);
+document.addEventListener("visibilitychange", tick);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+render();
