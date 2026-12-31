@@ -163,6 +163,18 @@
     return sum % 10 === 0;
   }
   const sameCode = (a, b) => !!a && !!b && a.replace(/^0+/, "") === b.replace(/^0+/, "");
-  const api = { portion, nutrients, totals, fromOFF, odd, words, offQuery, rank, eanOk, sameCode, minuteOf, rhythm, matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
+  // Grundumsatz in kcal pro Tag nach Mifflin-St Jeor (1990). Fehlt eine Angabe, kommt null zurück.
+  function basal(weight, height, age, sex) {
+    if (!(weight > 0 && height > 0 && age > 0) || (sex !== "m" && sex !== "w")) return null;
+    return 10 * weight + 6.25 * height - 5 * age + (sex === "m" ? 5 : -161);
+  }
+  // Garmin zählt den Ruheumsatz während der Fahrt mit. Er steckt schon im Tagesbedarf und wird deshalb abgezogen.
+  const rideNet = (kcal, min, base) => Math.max(0, kcal - base * min / 1440);
+  // Eigener Verbrauch pro Stunde aus den letzten Garmin-Fahrten, null ohne Daten.
+  function perHour(rides) {
+    const r = rides.filter(x => x.kcal && x.min >= 20).sort((a, b) => b.start - a.start).slice(0, 10);
+    return r.length ? r.reduce((s, x) => s + x.kcal, 0) / r.reduce((s, x) => s + x.min, 0) * 60 : null;
+  }
+  const api = { basal, rideNet, perHour, portion, nutrients, totals, fromOFF, odd, words, offQuery, rank, eanOk, sameCode, minuteOf, rhythm, matchRides, perKg, isLong, dayPlan, suggestTarget, needed, packed, fillCount, schedule, gelPer100, elapsedMin, taken };
   if (typeof module !== "undefined") module.exports = api; else root.Plan = api;
 })(this);

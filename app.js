@@ -33,7 +33,7 @@ const fresh = () => ({
 function load(d) {
   const s = Object.assign(fresh(), d);
   if (!s.bottles) { s.products = BOTTLES.map(b => ({ ...b })).concat(s.products); s.bottles = true; }
-  s.day.log = s.day.log || {};
+  s.day.log = s.day.log || {}; s.day.pal = s.day.pal || 1.4;
   if (!s.day.foods) { // Schnellauswahl einmalig aus dem bisher Eingetragenen aufbauen
     s.day.foods = {};
     Object.keys(s.day.log).sort().forEach(k => s.day.log[k].forEach(x => { s.day.foods[x.name.toLowerCase()] = { name: x.name, g: x.g }; }));
@@ -69,6 +69,8 @@ const CHOICES = [
   { name: "Spätsnack", time: "21:00", snack: true },
   { name: "Eigene Mahlzeit", time: "12:00", snack: false }
 ];
+// Alltag ohne Sport, PAL-Werte der Deutschen Gesellschaft für Ernährung
+const PAL = [[1.4, "Sitzend"], [1.6, "Gemischt"], [1.8, "Stehend"]];
 const LEVEL = ["Niedrig", "Mittel", "Hoch"];
 function dateKey(add) {
   const d = new Date(); d.setDate(d.getDate() + add);
@@ -182,8 +184,28 @@ function nutrition() {
   ${gaps.length ? `<p class="warn">Ohne Angabe: ${gaps.map(n => n[1] + " bei " + t.gaps[n[0]]).join(", ")} von ${t.n} ${t.n === 1 ? "Eintrag" : "Einträgen"}.</p>` : ""}
   ${rideCarbs() > 0 ? `<p class="src">Ohne die Verpflegung auf der Fahrt.</p>` : ""}</section>`;
 }
+const same = ms => { const d = new Date(ms), n = new Date(); n.setDate(n.getDate() + offset); return d.toDateString() === n.toDateString(); };
+// Verbrauch durch Training: Garmin-Fahrten des Tages, sonst eine Schätzung aus Dauer und eigenem Durchschnitt.
+function burned(base) {
+  const rides = S.garmin.filter(r => same(r.start) && r.kcal);
+  if (rides.length) return { kcal: rides.reduce((s, r) => s + Plan.rideNet(r.kcal, r.min, base), 0), src: "Garmin" };
+  const min = Math.max(training(offset).dur, S.history.filter(h => same(h.date)).reduce((s, h) => s + h.min, 0)), rate = Plan.perHour(S.garmin);
+  if (!min) return { kcal: 0, src: "" };
+  return rate ? { kcal: Plan.rideNet(rate * min / 60, min, base), src: "geschätzt" } : { kcal: 0, src: "offen" };
+}
+function energy() {
+  const d = S.day, base = Plan.basal(d.weight, d.height, new Date().getFullYear() - d.born, d.sex);
+  if (base == null) return `<section><p>Für deinen Kalorienbedarf trag unten Größe, Geburtsjahr und Geschlecht ein.</p></section>`;
+  const r10 = v => Math.round(v / 10) * 10, k = v => v.toLocaleString("de-DE") + " kcal", b = burned(base);
+  const rest = r10(base), life = r10(base * (d.pal - 1)), sport = r10(b.kcal), need = rest + life + sport;
+  const t = Plan.totals(eaten()), ride = r10(rideCarbs() * 4), ate = r10(t.sum.k) + ride; // 1 g Kohlenhydrate liefert 4 kcal
+  const row = (n, v) => `<div class="part"><span>${n}</span><b>${v}</b></div>`;
+  return `<section class="kcal"><div class="row"><span>Kalorienbedarf<small>Schätzung, hält dein Gewicht</small></span><b>${k(need)}</b></div>
+  ${row("Grundumsatz", k(rest))}${row("Alltag", k(life))}${b.src ? row(b.src === "offen" ? "Training" : "Training, " + b.src, b.src === "offen" ? "offen" : k(sport)) : ""}
+  ${offset <= 0 ? `<div class="row"><span>Gegessen${ride ? `<small>Davon Fahrt ungefähr ${k(ride)}</small>` : ""}</span><b>${t.gaps.k ? "mind. " : ""}${k(ate)}</b></div><progress max="${need}" value="${Math.min(need, ate)}"></progress>` : ""}
+  ${b.src === "offen" ? `<p class="warn">Lade unter Verlauf deine Garmin-Fahrten. Ohne sie fehlt das Training im Bedarf.</p>` : ""}</section>`;
+}
 function rideCarbs() {
-  const same = ms => { const d = new Date(ms), n = new Date(); n.setDate(n.getDate() + offset); return d.toDateString() === n.toDateString(); };
   return S.history.filter(h => same(h.date)).reduce((s, h) => s + h.got, 0) + (S.ride && same(S.ride.startedAt) ? Plan.taken(S.ride) : 0);
 }
 function mealLog(id) {
@@ -201,7 +223,7 @@ function dayResult() {
   const ate = eaten().reduce((s, x) => s + x.g, 0), rode = rideCarbs();
   const orphans = [...new Set(eaten().map(x => x.meal))].filter(id => !S.day.meals.some(m => m.id === id));
   return `<section class="sum"><div><b>${p.total} g</b><span>KH am Tag</span></div><div><b>${p.eat} g</b><span>in Mahlzeiten</span></div><div><b>${p.ride} g</b><span>im Training</span></div></section>
-  ${offset <= 0 ? `<section><div class="row"><span>Gegessen<small>Mahlzeiten ${g(ate)} g, Fahrt ${g(rode)} g</small></span><b>${g(ate + rode)} von ${p.total} g</b></div><progress max="${p.total}" value="${Math.min(p.total, ate + rode)}"></progress></section>${nutrition()}` : ""}
+  ${offset <= 0 ? `<section><div class="row"><span>Gegessen<small>Mahlzeiten ${g(ate)} g, Fahrt ${g(rode)} g</small></span><b>${g(ate + rode)} von ${p.total} g</b></div><progress max="${p.total}" value="${Math.min(p.total, ate + rode)}"></progress></section>${nutrition()}` : ""}${energy()}
   <section><ol class="time">${p.meals.map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.name)}${m.why ? `<small>${m.why}</small>` : ""}${m.split ? "<small>Viel auf einmal, teil es auf zwei Portionen auf</small>" : ""}</span>${m.level < 0 ? "" : `<i class="lv l${m.level}">${LEVEL[m.level]}</i><b class="gr">${m.g} g</b>`}${mealLog(m.id)}</li>`).join("")}${orphans.length ? `<li><time></time><span>Weitere</span>${orphans.map(id => `<div class="ate">${eaten().filter(x => x.meal === id).map(x => foodRow("log", x.id, x)).join("")}</div>`).join("")}</li>` : ""}</ol></section>
   ${p.noPre ? `<section><p>Vor dem Training liegt keine Mahlzeit. Iss 1 bis 4 Stunden vorher etwas mit Kohlenhydraten.</p></section>` : ""}`;
 }
@@ -213,7 +235,12 @@ function viewDay() {
   <div class="row"><span>Start</span><input class="short" type="time" data-f="start" value="${esc(t.start)}" aria-label="Startzeit"></div>` : ""}</section>
   <div id="dayres">${dayResult()}</div>
   ${t.dur >= 60 ? `<button class="main" data-a="toride">Verpflegung für die Fahrt planen</button>` : ""}
-  <h2>Gewicht und Essenszeiten</h2><section><div class="row"><span>Gewicht in kg</span><input class="short" inputmode="decimal" data-f="weight" value="${S.day.weight ? dec(S.day.weight) : ""}" aria-label="Gewicht in kg"></div>
+  <h2>Deine Daten</h2><section><div class="row"><span>Gewicht in kg</span><input class="short" inputmode="decimal" data-f="weight" value="${S.day.weight ? dec(S.day.weight) : ""}" aria-label="Gewicht in kg"></div>
+  <div class="row"><span>Größe in cm</span><input class="short" inputmode="decimal" data-f="height" value="${S.day.height ? dec(S.day.height) : ""}" aria-label="Größe in cm"></div>
+  <div class="row"><span>Geburtsjahr</span><input class="short" inputmode="numeric" data-f="born" value="${S.day.born || ""}" aria-label="Geburtsjahr"></div>
+  <div class="row"><span>Geschlecht<small>Für die Formel zum Grundumsatz</small></span></div><div class="seg">${[["m", "Mann"], ["w", "Frau"]].map(([v, n]) => `<button data-a="sex" data-id="${v}" aria-pressed="${S.day.sex === v}">${n}</button>`).join("")}</div>
+  <div class="row"><span>Alltag ohne Sport<small>Büroarbeit ist Sitzend</small></span></div><div class="seg">${PAL.map(([v, n]) => `<button data-a="pal" data-id="${v}" aria-pressed="${S.day.pal === v}">${n}</button>`).join("")}</div></section>
+  <h2>Essenszeiten</h2><section>
   ${S.day.meals.map(m => `<div class="meal"><input data-f="name" data-id="${esc(m.id)}" value="${esc(m.name)}" aria-label="Name"><input class="short" type="time" data-f="time" data-id="${esc(m.id)}" value="${esc(m.time)}" aria-label="Uhrzeit">
   <button data-a="snack" data-id="${esc(m.id)}">${m.snack ? "Klein" : "Groß"}</button><button data-a="delmeal" data-id="${esc(m.id)}" aria-label="Entfernen">×</button></div>`).join("")}
   <label class="add">Mahlzeit hinzufügen<select id="addmeal"><option value="">Bitte wählen</option>${CHOICES.map((c, i) => `<option value="${i}">${c.name}, ${c.time} Uhr</option>`).join("")}</select></label></section>`;
@@ -227,6 +254,8 @@ function setTraining(change) {
 function dayInput(el) {
   const f = el.dataset.f, m = S.day.meals.find(x => x.id === el.dataset.id);
   if (f === "weight") { const w = num(el.value); S.day.weight = w >= 30 && w <= 250 ? w : null; }
+  if (f === "height") { const h = num(el.value); S.day.height = h >= 120 && h <= 230 ? h : null; }
+  if (f === "born") { const y = num(el.value), a = new Date().getFullYear() - y; S.day.born = Number.isInteger(y) && a >= 18 && a <= 100 ? y : null; }
   if (f === "start" && el.value) setTraining({ start: el.value });
   if (f === "time" && el.value) m.time = el.value;
   if (f === "name" && el.value.trim()) m.name = el.value.trim();
@@ -426,6 +455,8 @@ const A = {
     foodEdit = null;
   },
   tdur(_, d) { const t = training(offset); setTraining({ dur: clamp(t.dur + d * 15, 0, 720) }); },
+  sex(id) { S.day.sex = id; },
+  pal(id) { S.day.pal = +id; },
   tint(id) { setTraining({ int: +id }); },
   snack(id) { const m = S.day.meals.find(x => x.id === id); m.snack = !m.snack; },
   delmeal(id) { S.day.meals = S.day.meals.filter(x => x.id !== id); },

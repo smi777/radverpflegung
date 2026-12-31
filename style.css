@@ -12,6 +12,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .stop{width:100%;color:var(--stop)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:60px}.row>span{min-width:0;overflow-wrap:anywhere}
 small{display:block;color:var(--mute);font-size:14px;font-weight:400}
+.kcal b{white-space:nowrap;text-align:right}.kcal .row{padding:4px 0}
+.part{display:flex;justify-content:space-between;gap:10px;padding:4px 0;color:var(--mute)}
 .short{width:auto;min-width:104px;max-width:130px;margin:0;flex:none}
 .meal{display:flex;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}.meal input{margin:0}.meal input:first-child{flex:1;min-width:0;width:0}.meal button{padding:0 9px;flex:none}.meal .short{min-width:88px;width:88px;padding:8px 4px}
 .time li{flex-wrap:wrap}.ate{flex-basis:100%;padding-left:58px}.ate>div:not(.form):not(.chips):not(.two):not(#own){display:flex;align-items:center;gap:8px}.ate>div>span{flex:1;min-width:0;overflow-wrap:anywhere}.ate button[data-a=foodedit]{min-height:40px;padding:0 12px;font-size:15px}.ate>div+div{margin-top:4px}.ate .link{min-height:40px;font-size:15px}
